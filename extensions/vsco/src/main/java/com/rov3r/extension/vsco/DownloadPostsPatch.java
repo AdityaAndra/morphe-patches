@@ -74,7 +74,11 @@ public final class DownloadPostsPatch {
         currentModel = new WeakReference<>(model);
     }
 
-    /** Called at the start of MediaDetailView.setupListeners(). */
+    /**
+     * Attaches the detail-view download/copy/share buttons. Idempotent.
+     * Called from MediaDetailView.setUpImage(ImageMediaModel) (setupListeners()
+     * no longer exists as a separate method in VSCO 508).
+     */
     public static void attachDownloadButton(View detailView) {
         Context context = detailView.getContext();
         int favoriteId = resourceId(context, "id", "detail_view_favorite_button");
@@ -390,9 +394,14 @@ public final class DownloadPostsPatch {
         }
         detailView.postDelayed(() -> {
             try {
-                Field field = findField(detailView.getClass(), "bottomMenuDialogFragment");
-                Object fragment = field.get(detailView);
-                Object dialogObject = fragment.getClass().getMethod("getDialog").invoke(fragment);
+                // 508 renames bottomMenuDialogFragment, so fall back to its type.
+                Object fragment = Reflect.read(
+                    detailView, "bottomMenuDialogFragment", ".BottomMenuDialogFragment"
+                );
+                if (fragment == null) {
+                    return;
+                }
+                Object dialogObject = dialogOf(fragment);
                 if (!(dialogObject instanceof Dialog)) {
                     return;
                 }
@@ -418,6 +427,22 @@ public final class DownloadPostsPatch {
                 // A missing or closed menu must never interfere with VSCO's own options.
             }
         }, 150L);
+    }
+
+    /** DialogFragment.getDialog(), which R8 renames in VSCO 508. */
+    private static Object dialogOf(Object fragment) throws ReflectiveOperationException {
+        try {
+            return fragment.getClass().getMethod("getDialog").invoke(fragment);
+        } catch (NoSuchMethodException ignored) {
+            Method method = Reflect.noArgMethodReturning(fragment.getClass(), Dialog.class);
+            if (method != null) {
+                Object dialog = method.invoke(fragment);
+                if (dialog != null) {
+                    return dialog;
+                }
+            }
+            return Reflect.read(fragment, null, ".Dialog");
+        }
     }
 
     private static void addOverflowAction(
@@ -513,9 +538,7 @@ public final class DownloadPostsPatch {
             View parentView = (View) parent;
             if (parentView.getClass().getName().contains("RecyclerView")) {
                 try {
-                    Method holderMethod = parentView.getClass()
-                        .getMethod("getChildViewHolder", View.class);
-                    Object holder = holderMethod.invoke(parentView, current);
+                    Object holder = childViewHolder(parentView, current);
                     Object model = findMediaModel(
                         holder, 4, new IdentityHashMap<>(), new int[] {0}
                     );
@@ -529,6 +552,28 @@ public final class DownloadPostsPatch {
             current = parentView;
         }
         return null;
+    }
+
+    /** RecyclerView.getChildViewHolder(View), which R8 renames in VSCO 508. */
+    private static Object childViewHolder(View recycler, View child)
+        throws ReflectiveOperationException {
+        try {
+            return recycler.getClass().getMethod("getChildViewHolder", View.class)
+                .invoke(recycler, child);
+        } catch (NoSuchMethodException ignored) {
+            for (Method method : recycler.getClass().getMethods()) {
+                Class<?>[] parameters = method.getParameterTypes();
+                if (parameters.length == 1
+                    && parameters[0] == View.class
+                    && method.getReturnType().getName().endsWith("ViewHolder")) {
+                    Object holder = method.invoke(recycler, child);
+                    if (holder != null) {
+                        return holder;
+                    }
+                }
+            }
+            return null;
+        }
     }
 
     private static Object findMediaModel(
@@ -927,14 +972,21 @@ public final class DownloadPostsPatch {
             return null;
         }
 
-        Class<?> utilityClass = Class.forName(NETWORK_UTILITY);
-        Field instanceField = utilityClass.getField("INSTANCE");
-        Object utility = instanceField.get(null);
-        Method method = utilityClass.getMethod(
-            isVideo ? "getVideoUrl" : "getFullResImgixImageUrl",
-            String.class
-        );
-        return (String) method.invoke(utility, sourceUrl);
+        try {
+            Class<?> utilityClass = Class.forName(NETWORK_UTILITY);
+            Field instanceField = utilityClass.getField("INSTANCE");
+            Object utility = instanceField.get(null);
+            Method method = utilityClass.getMethod(
+                isVideo ? "getVideoUrl" : "getFullResImgixImageUrl",
+                String.class
+            );
+            return (String) method.invoke(utility, sourceUrl);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // VSCO 508 obfuscates NetworkUtility. Both helpers there only
+            // normalise the scheme of the original (unsized) media URL, so do
+            // the same locally instead of depending on renamed members.
+            return Reflect.ensureHttps(sourceUrl);
+        }
     }
 
     private static Object invoke(Object target, String methodName)

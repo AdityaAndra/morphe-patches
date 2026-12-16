@@ -465,16 +465,18 @@ public final class PatchSettings {
                 // Some specialized video views do not expose a player yet.
             }
             try {
-                Field repositoryField = findField(root.getClass(), "videoAudioConsumptionRepository");
-                Object repository = repositoryField.get(root);
-                Class<?> volumeOnClass = Class.forName("com.vsco.cam.video.consumption.VolumeOn");
-                Object volumeOn = volumeOnClass.getField("INSTANCE").get(null);
-                Method setState = findCompatibleMethod(
-                    repository.getClass(),
-                    "setGlobalVolumeMuteState",
-                    volumeOn
+                // 508 renames the field, INSTANCE and setGlobalVolumeMuteState, so
+                // each lookup falls back to matching by type / signature.
+                Object repository = Reflect.read(
+                    root,
+                    "videoAudioConsumptionRepository",
+                    ".VideoAudioConsumptionRepository"
                 );
-                setState.invoke(repository, volumeOn);
+                Class<?> volumeOnClass = Class.forName("com.vsco.cam.video.consumption.VolumeOn");
+                Object volumeOn = Reflect.singleton(volumeOnClass);
+                if (repository != null && volumeOn != null) {
+                    setVolumeOn(repository, volumeOn);
+                }
             } catch (Exception ignored) {
                 // Player volume above is still sufficient for implementations without the repository field.
             }
@@ -483,6 +485,33 @@ public final class PatchSettings {
             ViewGroup group = (ViewGroup) root;
             for (int i = 0; i < group.getChildCount(); i++) {
                 forceUnmuted(group.getChildAt(i));
+            }
+        }
+    }
+
+    private static void setVolumeOn(Object repository, Object volumeOn) throws Exception {
+        try {
+            findCompatibleMethod(repository.getClass(), "setGlobalVolumeMuteState", volumeOn)
+                .invoke(repository, volumeOn);
+            return;
+        } catch (NoSuchMethodException ignored) {
+            // Obfuscated build: find the setter by its signature instead.
+        }
+        for (Method method : repository.getClass().getMethods()) {
+            Class<?>[] parameters = method.getParameterTypes();
+            if (method.getReturnType() != void.class || parameters.length == 0
+                || !parameters[0].isInstance(volumeOn)
+                || parameters[0] == Object.class) {
+                continue;
+            }
+            if (parameters.length == 1) {
+                method.invoke(repository, volumeOn);
+                return;
+            }
+            // 508: (VolumeMuteState state, String playerId).
+            if (parameters.length == 2 && parameters[1] == String.class) {
+                method.invoke(repository, volumeOn, "");
+                return;
             }
         }
     }
@@ -511,22 +540,50 @@ public final class PatchSettings {
         }
         try {
             Class<?> analyticsClass = Class.forName("com.vsco.cam.analytics.A");
-            Object analytics = analyticsClass.getMethod("get").invoke(null);
-            Object integrations = analyticsClass.getMethod("getIntegrations").invoke(analytics);
-            Field mapField = integrations.getClass().getField("integrations");
-            Map<String, Object> map = (Map<String, Object>) mapField.get(integrations);
+            Object analytics;
+            try {
+                analytics = analyticsClass.getMethod("get").invoke(null);
+            } catch (NoSuchMethodException obfuscated) {
+                // 508: A.get() is renamed; the singleton is a static field of type A.
+                analytics = Reflect.singleton(analyticsClass);
+            }
+            if (analytics == null) {
+                return;
+            }
+            Object integrations;
+            try {
+                integrations = analyticsClass.getMethod("getIntegrations").invoke(analytics);
+            } catch (NoSuchMethodException obfuscated) {
+                integrations = Reflect.read(analytics, "integrations", ".Integrations");
+            }
+            if (integrations == null) {
+                return;
+            }
+            Object mapObject = Reflect.read(integrations, "integrations", ".LinkedHashMap");
+            if (mapObject == null) {
+                mapObject = Reflect.read(integrations, null, "Map");
+            }
+            if (!(mapObject instanceof Map)) {
+                return;
+            }
+            Map<String, Object> map = (Map<String, Object>) mapObject;
+            // Keys up to 489.x, then the *_key names used from 508 on.
             toggleIntegrations(
                 map,
                 enabled(context, BLOCK_USAGE_ANALYTICS, false),
                 "cantor",
                 "cantorlite",
                 "firebase",
-                "rudderstack"
+                "rudderstack",
+                "firebase_key",
+                "rudderstack_key"
             );
             toggleIntegrations(
                 map,
                 enabled(context, BLOCK_MARKETING_ATTRIBUTION, false),
-                "appsflyer"
+                "appsflyer",
+                "appsflyer_key",
+                "customer_io_key"
             );
         } catch (Exception ignored) {
             // Analytics internals are optional and must never interfere with VSCO startup.
