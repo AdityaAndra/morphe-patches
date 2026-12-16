@@ -297,5 +297,15 @@ val downloadPostsPatch = bytecodePatch(
             0,
             "invoke-static/range { p0 .. p0 }, $PROFILE_EXTENSION_CLASS->bindSpacesCard(Ljava/lang/Object;)V"
         )
+
+        PersonalProfileHeaderBindFingerprint.method.addInstruction(
+            0,
+            "invoke-static/range { p1 .. p1 }, $PROFILE_EXTENSION_CLASS->bindPersonalHeader(Ljava/lang/Object;)V"
+        )
+
+        VideoDetailViewModelBindFingerprint.method.addInstruction(
+            0,
+            "invoke-static/range { p0 .. p0 }, $EXTENSION_CLASS->setVideoDetailModel(Ljava/lang/Object;)V"
+        )
     }
 }

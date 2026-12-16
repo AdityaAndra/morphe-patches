@@ -59,3 +59,27 @@ internal object ProfileSpacesHeaderBindFingerprint : Fingerprint(
     parameters = emptyList(),
     strings = listOf("<u>")
 )
+
+/**
+ * Your own profile's header bind method. 508 uses a separate delegate for it,
+ * so the other profile hooks never see your own photo.
+ */
+internal object PersonalProfileHeaderBindFingerprint : Fingerprint(
+    definingClass = "Lcom/vsco/cam/profile/personalprofile/views/PersonalProfileHeaderDelegate;",
+    returnType = "V",
+    parameters = listOf("Landroidx/recyclerview/widget/RecyclerView\$ViewHolder;")
+)
+
+/**
+ * VideoDetailViewModel's data-binding bind method, called from
+ * VideoDetailFragment.onCreateView. It's the only method declared on the class.
+ */
+internal object VideoDetailViewModelBindFingerprint : Fingerprint(
+    definingClass = "Lcom/vsco/cam/detail/VideoDetailViewModel;",
+    returnType = "V",
+    parameters = listOf(
+        "Landroidx/databinding/ViewDataBinding;",
+        "I",
+        "Landroidx/lifecycle/LifecycleOwner;"
+    )
+)
