@@ -1,3 +1,9 @@
+## [0.0.12](https://github.com/AdityaAndra/morphe-patches/compare/v0.0.11...v0.0.12) (2026-12-16)
+
+### 🐛 Bug Fixes
+
+* **vsco:** download video posts, own profile photo viewer, hide VSCO One menu card ([467f4c7](https://github.com/AdityaAndra/morphe-patches/commit/467f4c73ab98c2fe1d5a4280544789a9bbfe0f4d))
+
 ## [0.0.11](https://github.com/AdityaAndra/morphe-patches/compare/v0.0.10...v0.0.11) (2026-12-16)
 
 ### 🚀 Updated App Support
