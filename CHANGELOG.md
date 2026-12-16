@@ -1,3 +1,9 @@
+## [0.0.11](https://github.com/AdityaAndra/morphe-patches/compare/v0.0.10...v0.0.11) (2026-12-16)
+
+### 🚀 Updated App Support
+
+* **vsco:** support VSCO 508 ([f3f7936](https://github.com/AdityaAndra/morphe-patches/commit/f3f7936bc31644288798b39fefb59fe7bdb6fa32))
+
 ## [0.0.10](https://github.com/Rov3r/morphe-patches/compare/v0.0.9...v0.0.10) (2026-10-23)
 
 ### 🐛 Bug Fixes
