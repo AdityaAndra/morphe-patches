@@ -65,13 +65,61 @@ public final class DownloadPostsPatch {
     ));
 
     private static WeakReference<Object> currentModel = new WeakReference<>(null);
+    /** Post shown on the image detail screen (MediaDetailView). */
+    private static WeakReference<Object> detailImageModel = new WeakReference<>(null);
+    /** Post shown on the video detail screen (VideoDetailFragment). */
+    private static WeakReference<Object> detailVideoModel = new WeakReference<>(null);
 
     private DownloadPostsPatch() {
     }
 
     /** Called at the start of MediaDetailView.setUpImage(ImageMediaModel). */
     public static void setCurrentModel(Object model) {
+        detailImageModel = new WeakReference<>(model);
         currentModel = new WeakReference<>(model);
+    }
+
+    /**
+     * VSCO 508: called at the start of VideoDetailViewModel's bind method.
+     * Stores the VideoMediaModel the video detail screen shows.
+     */
+    public static void setVideoDetailModel(Object viewModel) {
+        try {
+            Object uiModel = Reflect.read(viewModel, null, ".VideoDetailUIModel");
+            if (uiModel == null) {
+                return;
+            }
+            Object video;
+            try {
+                video = uiModel.getClass().getMethod("getVideoModel").invoke(uiModel);
+            } catch (NoSuchMethodException obfuscated) {
+                video = Reflect.read(uiModel, "videoModel", ".VideoMediaModel");
+            }
+            if (video != null) {
+                detailVideoModel = new WeakReference<>(video);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // The video detail screen keeps working without the download action.
+        }
+    }
+
+    /** True when the view sits inside the video detail layout (video_detail_view.xml). */
+    private static boolean isInVideoDetail(View view) {
+        Context context = view.getContext();
+        int rootId = resourceId(context, "id", "overscroll_view");
+        int videoId = resourceId(context, "id", "video_view");
+        if (rootId == 0 || videoId == 0) {
+            return false;
+        }
+        ViewParent parent = view.getParent();
+        while (parent instanceof View) {
+            View current = (View) parent;
+            if (current.getId() == rootId) {
+                return current.findViewById(videoId) != null;
+            }
+            parent = current.getParent();
+        }
+        return false;
     }
 
     /**
@@ -192,7 +240,18 @@ public final class DownloadPostsPatch {
                     showToast(view.getContext(), "Couldn't download - media unavailable");
                     return;
                 }
-                setCurrentModel(model);
+                currentModel = new WeakReference<>(model);
+            } else {
+                // Detail screens: use the post of the screen the button is on, so a
+                // video detail never downloads the last opened photo (and vice versa).
+                Object detail = isInVideoDetail(view)
+                    ? detailVideoModel.get()
+                    : detailImageModel.get();
+                if (detail == null) {
+                    showToast(view.getContext(), "Couldn't download - media unavailable");
+                    return;
+                }
+                currentModel = new WeakReference<>(detail);
             }
             Context viewContext = view.getContext();
             Uri destination = savedDestination(viewContext);
@@ -621,16 +680,24 @@ public final class DownloadPostsPatch {
 
     private static boolean looksLikeMediaModel(Object value) {
         String name = value.getClass().getName();
-        if (name.endsWith("ImageMediaModel")) {
+        if (name.endsWith("ImageMediaModel") || name.endsWith("VideoMediaModel")) {
             return true;
         }
         try {
             value.getClass().getMethod("getIdStr");
-            value.getClass().getMethod("getResponsiveImageUrl");
             value.getClass().getMethod("getOwnerSiteData");
-            value.getClass().getMethod("isDsco");
-            return true;
         } catch (NoSuchMethodException ignored) {
+            return false;
+        }
+        return hasMethod(value, "getPlaybackUrl")
+            || (hasMethod(value, "getResponsiveImageUrl") && hasMethod(value, "isDsco"));
+    }
+
+    private static boolean hasMethod(Object target, String name) {
+        try {
+            target.getClass().getMethod(name);
+            return true;
+        } catch (NoSuchMethodException | RuntimeException ignored) {
             return false;
         }
     }
@@ -760,11 +827,14 @@ public final class DownloadPostsPatch {
         }
 
         try {
-            boolean isVideo = (boolean) invoke(model, "isDsco");
+            // VideoMediaModel (VSCO video posts) has an HLS playback URL and no
+            // isDsco(); ImageMediaModel covers photos and DSCO clips.
+            boolean videoPost = hasMethod(model, "getPlaybackUrl");
+            boolean isVideo = videoPost || (boolean) invoke(model, "isDsco");
             String mediaId = safeFilePart((String) invoke(model, "getIdStr"));
             String sourceUrl = (String) invoke(
                 model,
-                isVideo ? "getDscoUrl" : "getResponsiveImageUrl"
+                videoPost ? "getPlaybackUrl" : isVideo ? "getDscoUrl" : "getResponsiveImageUrl"
             );
             String downloadUrl = makeAbsoluteMediaUrl(sourceUrl, isVideo);
             if (downloadUrl == null || downloadUrl.isEmpty()) {
@@ -809,6 +879,10 @@ public final class DownloadPostsPatch {
                 }
             }
 
+            if (HlsDownloader.isHls(info.url)) {
+                return saveHls(context, resolver, outputFolder, info);
+            }
+
             connection = (HttpURLConnection) new URL(info.url).openConnection();
             connection.setConnectTimeout(20000);
             connection.setReadTimeout(60000);
@@ -817,6 +891,12 @@ public final class DownloadPostsPatch {
             int responseCode = connection.getResponseCode();
             if (responseCode < 200 || responseCode >= 300) {
                 return false;
+            }
+            String contentType = connection.getContentType();
+            if (contentType != null && contentType.toLowerCase(java.util.Locale.US).contains("mpegurl")) {
+                connection.disconnect();
+                connection = null;
+                return saveHls(context, resolver, outputFolder, info);
             }
 
             outputUri = DocumentsContract.createDocument(
@@ -857,6 +937,64 @@ public final class DownloadPostsPatch {
         } finally {
             if (connection != null) {
                 connection.disconnect();
+            }
+        }
+    }
+
+    /** Downloads an HLS video to the cache, then copies the finished file into the folder. */
+    private static boolean saveHls(
+        Context context,
+        ContentResolver resolver,
+        Uri outputFolder,
+        DownloadInfo info
+    ) {
+        HlsDownloader.Result result = null;
+        Uri outputUri = null;
+        try {
+            result = HlsDownloader.download(context, info.url);
+            if (result == null) {
+                return false;
+            }
+            String fileName = info.fileName;
+            int dot = fileName.lastIndexOf('.');
+            if (dot > 0) {
+                fileName = fileName.substring(0, dot);
+            }
+            fileName += result.extension;
+            outputUri = DocumentsContract.createDocument(
+                resolver, outputFolder, result.mimeType, fileName
+            );
+            if (outputUri == null) {
+                return false;
+            }
+            try (
+                InputStream input = new BufferedInputStream(new java.io.FileInputStream(result.file));
+                OutputStream rawOutput = resolver.openOutputStream(outputUri, "w");
+                OutputStream output = rawOutput == null ? null : new BufferedOutputStream(rawOutput)
+            ) {
+                if (output == null) {
+                    DocumentsContract.deleteDocument(resolver, outputUri);
+                    return false;
+                }
+                byte[] buffer = new byte[32768];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                }
+            }
+            return true;
+        } catch (IOException | RuntimeException ignored) {
+            if (outputUri != null) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, outputUri);
+                } catch (Exception ignoredDeleteFailure) {
+                    // The provider may already have removed an incomplete document.
+                }
+            }
+            return false;
+        } finally {
+            if (result != null) {
+                result.file.delete();
             }
         }
     }

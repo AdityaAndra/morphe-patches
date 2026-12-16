@@ -108,31 +108,86 @@ public final class ProfilePhotoPatch {
             if (username.isEmpty()) {
                 username = Reflect.readStringField(userModel, "l");
             }
-            username = DownloadPostsPatch.safeFilePartPublic(username);
-            if (username.isEmpty()) {
-                username = "profile";
-            }
-            String fullQualityUrl = DownloadPostsPatch.fullQualityUrl(sourceUrl, false);
-            ProfilePhoto photo = new ProfilePhoto(fullQualityUrl, username);
-            PHOTOS.put(photoView, photo);
-            photoView.setOnLongClickListener(view -> {
-                if (!PatchSettings.enabled(
-                    view.getContext(),
-                    PatchSettings.PROFILE_PHOTO_VIEWER,
-                    true
-                )) {
-                    return false;
-                }
-                ProfilePhoto current = PHOTOS.get(view);
-                if (current == null) {
-                    return false;
-                }
-                showViewer(view.getContext(), current);
-                return true;
-            });
+            attachViewer(photoView, sourceUrl, username);
         } catch (Exception ignored) {
             // Profile headers without the expected image field are left untouched.
         }
+    }
+
+    /**
+     * VSCO 508: called at the start of PersonalProfileHeaderDelegate's bind method
+     * (your own profile). Its photo comes from the signed-in account, not a UserModel.
+     */
+    public static void bindPersonalHeader(Object holder) {
+        if (holder == null) {
+            return;
+        }
+        try {
+            Object value = Reflect.read(holder, "userPhoto", ".VscoProfileImageView");
+            if (!(value instanceof View)) {
+                return;
+            }
+            Class<?> repositoryClass =
+                Class.forName("com.vsco.cam.account.v2.VscoAccountRepository");
+            Class<?> accountClass = Class.forName("com.vsco.cam.account.v2.VscoAccount");
+            Object repository = Reflect.singleton(repositoryClass);
+            Method getAccount = Reflect.noArgMethodReturning(repositoryClass, accountClass);
+            if (repository == null || getAccount == null) {
+                return;
+            }
+            Object account = getAccount.invoke(repository);
+            if (account == null) {
+                return;
+            }
+            String sourceUrl = "";
+            try {
+                Object sized = account.getClass()
+                    .getMethod("getProfileImageIconUrl", int.class)
+                    .invoke(account, 2048);
+                if (sized instanceof String && ((String) sized).startsWith("http")) {
+                    sourceUrl = stripSizeQuery((String) sized);
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Fall back to the stored URL below.
+            }
+            if (sourceUrl.isEmpty()) {
+                String stored = invokeString(account, "getProfileImageUrl");
+                if (stored.startsWith("http")) {
+                    sourceUrl = stripSizeQuery(stored);
+                }
+            }
+            if (sourceUrl.isEmpty()) {
+                return;
+            }
+            attachViewer((View) value, sourceUrl, invokeString(account, "getUsername"));
+        } catch (Exception ignored) {
+            // Your own profile keeps VSCO's normal behavior when the account can't be read.
+        }
+    }
+
+    private static void attachViewer(View photoView, String sourceUrl, String username) {
+        username = DownloadPostsPatch.safeFilePartPublic(username);
+        if (username.isEmpty()) {
+            username = "profile";
+        }
+        String fullQualityUrl = DownloadPostsPatch.fullQualityUrl(sourceUrl, false);
+        ProfilePhoto photo = new ProfilePhoto(fullQualityUrl, username);
+        PHOTOS.put(photoView, photo);
+        photoView.setOnLongClickListener(view -> {
+            if (!PatchSettings.enabled(
+                view.getContext(),
+                PatchSettings.PROFILE_PHOTO_VIEWER,
+                true
+            )) {
+                return false;
+            }
+            ProfilePhoto current = PHOTOS.get(view);
+            if (current == null) {
+                return false;
+            }
+            showViewer(view.getContext(), current);
+            return true;
+        });
     }
 
     /** Drops VSCO's ?w=..&c=1 resize parameters so the original upload is fetched. */

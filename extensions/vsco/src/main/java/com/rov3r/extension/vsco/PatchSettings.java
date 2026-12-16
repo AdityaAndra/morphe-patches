@@ -74,6 +74,8 @@ public final class PatchSettings {
     private static final Set<String> MEMBERSHIP_PROMOTION_IDS = setOf(
         "upgrade",
         "member_hub",
+        // "Make more with VSCO One" card in the side menu (issue #5).
+        "global_menu_vsco_one_card",
         "btn_start_membership",
         "carousel_and_banner",
         "subscription_message",
