@@ -110,6 +110,13 @@ public final class PatchSettings {
 
     private static final Map<View, Integer> ORIGINAL_VISIBILITY =
         Collections.synchronizedMap(new WeakHashMap<>());
+    /**
+     * Views currently hidden by a toggle. VSCO's data binding can make some of them
+     * visible again (e.g. the side menu's VSCO One card on every menu refresh), so
+     * these are re-hidden on every layout pass, not only on the throttled full scan.
+     */
+    private static final Map<View, Boolean> ENFORCED_HIDDEN =
+        Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Activity, WeakReference<ViewTreeObserver.OnGlobalLayoutListener>> OBSERVERS =
         Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<String, Object> REMOVED_ANALYTICS = new HashMap<>();
@@ -153,6 +160,7 @@ public final class PatchSettings {
         final long[] lastFallbackScan = {0L};
         final long[] lastAnalyticsScan = {0L};
         ViewTreeObserver.OnGlobalLayoutListener listener = () -> {
+            reapplyHidden();
             long now = android.os.SystemClock.uptimeMillis();
             if (now - lastFallbackScan[0] >= FALLBACK_SCAN_INTERVAL_MS) {
                 lastFallbackScan[0] = now;
@@ -421,6 +429,18 @@ public final class PatchSettings {
         return current instanceof Activity ? (Activity) current : null;
     }
 
+    private static void reapplyHidden() {
+        View[] views;
+        synchronized (ENFORCED_HIDDEN) {
+            views = ENFORCED_HIDDEN.keySet().toArray(new View[0]);
+        }
+        for (View view : views) {
+            if (view != null && view.getVisibility() != View.GONE) {
+                view.setVisibility(View.GONE);
+            }
+        }
+    }
+
     private static void applyVisibility(View root, String name, boolean hidden) {
         applyVisibility(root, Collections.singleton(name), hidden);
     }
@@ -435,7 +455,9 @@ public final class PatchSettings {
                             ORIGINAL_VISIBILITY.put(root, root.getVisibility());
                         }
                         root.setVisibility(View.GONE);
+                        ENFORCED_HIDDEN.put(root, Boolean.TRUE);
                     } else {
+                        ENFORCED_HIDDEN.remove(root);
                         Integer original = ORIGINAL_VISIBILITY.remove(root);
                         if (original != null) {
                             root.setVisibility(original);
