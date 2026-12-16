@@ -1,3 +1,9 @@
+## [0.0.13](https://github.com/AdityaAndra/morphe-patches/compare/v0.0.12...v0.0.13) (2026-12-16)
+
+### 🐛 Bug Fixes
+
+* **vsco:** keep hidden items hidden when VSCO re-shows them (VSCO One menu card) ([3c2fabd](https://github.com/AdityaAndra/morphe-patches/commit/3c2fabdf4c0ad0de28aa06627e98dc5af1ea4996))
+
 ## [0.0.12](https://github.com/AdityaAndra/morphe-patches/compare/v0.0.11...v0.0.12) (2026-12-16)
 
 ### 🐛 Bug Fixes
