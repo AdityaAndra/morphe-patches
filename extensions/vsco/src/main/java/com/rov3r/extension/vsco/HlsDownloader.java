@@ -84,61 +84,71 @@ final class HlsDownloader {
         }
         String stamp = String.valueOf(System.nanoTime());
 
-        String videoUrl = url;
         String audioUrl = null;
-        String text = fetchText(url);
-        for (int depth = 0; depth < 3 && text.contains("#EXT-X-STREAM-INF"); depth++) {
-            String[] chosen = chooseVariant(text, videoUrl);
+        PlaylistResponse response = fetchText(url);
+        for (int depth = 0; depth < 3 && response.text.contains("#EXT-X-STREAM-INF"); depth++) {
+            String[] chosen = chooseVariant(response.text, response.url);
             if (chosen == null) {
                 return null;
             }
             if (chosen[1] != null) {
                 audioUrl = chosen[1];
             }
-            videoUrl = chosen[0];
-            text = fetchText(videoUrl);
+            response = fetchText(chosen[0]);
         }
 
-        MediaPlaylist video = parseMedia(text, videoUrl);
+        MediaPlaylist video = parseMedia(response.text, response.url);
         if (video == null || video.segments.isEmpty()) {
             return null;
         }
         boolean fragmented = video.init != null;
         File videoFile = new File(dir, stamp + (fragmented ? "-v.mp4" : "-v.ts"));
-        writeSegments(video, videoFile);
-
         File audioFile = null;
-        if (audioUrl != null) {
-            try {
-                MediaPlaylist audio = parseMedia(fetchText(audioUrl), audioUrl);
-                if (audio != null && !audio.segments.isEmpty()) {
-                    audioFile = new File(dir, stamp + (audio.init != null ? "-a.mp4" : "-a.ts"));
-                    writeSegments(audio, audioFile);
-                }
-            } catch (IOException | RuntimeException ignored) {
-                // Keep the video even when its separate audio track can't be fetched.
-                audioFile = null;
-            }
-        }
-
+        boolean audioComplete = false;
         File muxed = new File(dir, stamp + ".mp4");
-        File[] inputs = audioFile == null
-            ? new File[] {videoFile}
-            : new File[] {videoFile, audioFile};
-        if (remux(inputs, muxed)) {
-            videoFile.delete();
+        Result result = null;
+        try {
+            writeSegments(video, videoFile);
+
+            if (audioUrl != null) {
+                try {
+                    PlaylistResponse audioResponse = fetchText(audioUrl);
+                    MediaPlaylist audio = parseMedia(audioResponse.text, audioResponse.url);
+                    if (audio != null && !audio.segments.isEmpty()) {
+                        audioFile = new File(dir, stamp + (audio.init != null ? "-a.mp4" : "-a.ts"));
+                        writeSegments(audio, audioFile);
+                        audioComplete = true;
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // Keep the video even when its separate audio track can't be fetched.
+                    // Retain the file reference for cleanup, but don't pass it to remux.
+                }
+            }
+
+            File[] inputs = audioComplete
+                ? new File[] {videoFile, audioFile}
+                : new File[] {videoFile};
+            if (remux(inputs, muxed)) {
+                result = new Result(muxed, ".mp4", "video/mp4");
+            } else {
+                result = fragmented
+                    ? new Result(videoFile, ".mp4", "video/mp4")
+                    : new Result(videoFile, ".ts", "video/mp2t");
+            }
+            return result;
+        } finally {
+            // Only the returned file belongs to the caller. Remove every other
+            // temporary file, including partially written segments on failure.
+            if (result == null || result.file != videoFile) {
+                videoFile.delete();
+            }
             if (audioFile != null) {
                 audioFile.delete();
             }
-            return new Result(muxed, ".mp4", "video/mp4");
+            if (result == null || result.file != muxed) {
+                muxed.delete();
+            }
         }
-        muxed.delete();
-        if (audioFile != null) {
-            audioFile.delete();
-        }
-        return fragmented
-            ? new Result(videoFile, ".mp4", "video/mp4")
-            : new Result(videoFile, ".ts", "video/mp2t");
     }
 
     /** {variantUrl, audioRenditionUrl or null} for the highest-bandwidth variant. */
