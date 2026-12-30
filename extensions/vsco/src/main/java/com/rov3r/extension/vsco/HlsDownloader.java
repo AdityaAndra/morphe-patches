@@ -34,6 +34,9 @@ import java.util.regex.Pattern;
 final class HlsDownloader {
     private static final Pattern ATTRIBUTE = Pattern.compile("([A-Z0-9-]+)=(\"[^\"]*\"|[^,]*)");
 
+    private static final Pattern CONTENT_RANGE =
+        Pattern.compile("bytes ([0-9]+)-([0-9]+)/(\\*|[0-9]+)", Pattern.CASE_INSENSITIVE);
+
     static final class Result {
         final File file;
         final String extension;
@@ -43,6 +46,16 @@ final class HlsDownloader {
             this.file = file;
             this.extension = extension;
             this.mimeType = mimeType;
+        }
+    }
+
+    private static final class PlaylistResponse {
+        final String text;
+        final String url;
+
+        PlaylistResponse(String text, String url) {
+            this.text = text;
+            this.url = url;
         }
     }
 
