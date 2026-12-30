@@ -269,21 +269,44 @@ final class HlsDownloader {
     private static void copy(Segment segment, OutputStream output) throws IOException {
         HttpURLConnection connection = open(segment.url);
         try {
-            if (segment.length >= 0) {
-                connection.setRequestProperty(
-                    "Range",
-                    "bytes=" + segment.offset + "-" + (segment.offset + segment.length - 1)
-                );
+            boolean ranged = segment.length >= 0;
+            long end = -1;
+            if (ranged) {
+                if (segment.offset < 0 || segment.length == 0
+                    || segment.length - 1 > Long.MAX_VALUE - segment.offset) {
+                    throw new IOException("Invalid HLS byte range");
+                }
+                end = segment.offset + (segment.length - 1);
+                connection.setRequestProperty("Range", "bytes=" + segment.offset + "-" + end);
+                connection.setRequestProperty("Accept-Encoding", "identity");
             }
             int code = connection.getResponseCode();
             if (code < 200 || code >= 300) {
                 throw new IOException("HTTP " + code + " for " + segment.url);
             }
+            if (ranged) {
+                validateRange(connection, code, segment.offset, end);
+            }
             try (InputStream input = new BufferedInputStream(connection.getInputStream())) {
                 byte[] buffer = new byte[32768];
-                int count;
-                while ((count = input.read(buffer)) != -1) {
-                    output.write(buffer, 0, count);
+                if (ranged) {
+                    long remaining = segment.length;
+                    while (remaining > 0) {
+                        int count = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                        if (count == -1) {
+                            throw new IOException("Truncated HLS byte range");
+                        }
+                        output.write(buffer, 0, count);
+                        remaining -= count;
+                    }
+                    if (input.read() != -1) {
+                        throw new IOException("Oversized HLS byte range");
+                    }
+                } else {
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        output.write(buffer, 0, count);
+                    }
                 }
             }
         } finally {
@@ -291,7 +314,18 @@ final class HlsDownloader {
         }
     }
 
-    private static String fetchText(String url) throws IOException {
+    private static void validateRange(HttpURLConnection connection, int code, long start, long end)
+        throws IOException {
+        String header = connection.getHeaderField("Content-Range");
+        Matcher range = header == null ? null : CONTENT_RANGE.matcher(header.trim());
+        if (code != HttpURLConnection.HTTP_PARTIAL || range == null || !range.matches()
+            || parseLong(range.group(1), -1) != start || parseLong(range.group(2), -1) != end
+            || (!"*".equals(range.group(3)) && parseLong(range.group(3), -1) <= end)) {
+            throw new IOException("Unexpected HLS byte range response");
+        }
+    }
+
+    private static PlaylistResponse fetchText(String url) throws IOException {
         HttpURLConnection connection = open(url);
         try {
             int code = connection.getResponseCode();
@@ -306,7 +340,7 @@ final class HlsDownloader {
                     bytes.write(buffer, 0, count);
                 }
             }
-            return bytes.toString("UTF-8");
+            return new PlaylistResponse(bytes.toString("UTF-8"), connection.getURL().toString());
         } finally {
             connection.disconnect();
         }
